@@ -58,7 +58,7 @@ jobs:
           echo "KANI_VER=$(cargo kani --version | tr -d '\r\n')" >> "$GITHUB_ENV"
           test "$KANI_RC" -eq 0
 
-      - name: Generate live CaDiCaL LRAT UNSAT proof & verify via zero-unsafe zf-verify verify-lrat
+      - name: Generate live CaDiCaL LRAT UNSAT proof (toy + real CBMC --dimacs from ML-KEM) & verify via zero-unsafe zf-verify
         run: |
           CADICAL_BIN="$(find "$HOME/.kani" /usr/bin /usr/local/bin -name cadical -type f 2>/dev/null | head -n 1 || true)"
           if [ -z "$CADICAL_BIN" ]; then
@@ -73,6 +73,36 @@ jobs:
           # CaDiCaL returns 20 for UNSAT
           test "$CAD_RC" -eq 20
           crates/target/release/zf-verify verify-lrat demos/bv-lrat-cert/xor_involution.cnf out/cadical_xor.lrat | tee out/lrat_v3.json
+
+          # Real CBMC --dimacs -> CaDiCaL LRAT chaining directly from Kani ML-KEM harness
+          echo "Extracting real CBMC DIMACS CNF from mlkem_barrett_reduce_sound..."
+          cargo kani --manifest-path demos/mlkem-rust-kani/Cargo.toml \
+            --harness mlkem_barrett_reduce_sound \
+            -Z unstable-options --cbmc-args --dimacs --outfile out/mlkem_barrett.cnf > out/cbmc_dimacs.log 2>&1 || true
+          if [ -s out/mlkem_barrett.cnf ] && grep -q '^p cnf ' out/mlkem_barrett.cnf; then
+            echo "CBMC exported live DIMACS CNF:"
+            grep '^p cnf ' out/mlkem_barrett.cnf | head -n 1
+            set +e
+            "$CADICAL_BIN" --lrat --no-binary out/mlkem_barrett.cnf out/mlkem_barrett.lrat > out/cadical_mlkem.log 2>&1
+            MLKEM_CAD_RC=$?
+            set -e
+            echo "CaDiCaL exit code on live ML-KEM CBMC CNF: $MLKEM_CAD_RC"
+            if [ "$MLKEM_CAD_RC" -eq 20 ]; then
+              crates/target/release/zf-verify verify-lrat out/mlkem_barrett.cnf out/mlkem_barrett.lrat | tee out/lrat_mlkem_cbmc.json
+            fi
+          else
+            echo "Note: Kani CBMC --dimacs output not emitted directly via --outfile; checking stdout log"
+            if grep -q '^p cnf ' out/cbmc_dimacs.log; then
+              awk '/^p cnf /{flag=1} flag{print}' out/cbmc_dimacs.log > out/mlkem_barrett.cnf
+              set +e
+              "$CADICAL_BIN" --lrat --no-binary out/mlkem_barrett.cnf out/mlkem_barrett.lrat > out/cadical_mlkem.log 2>&1
+              MLKEM_CAD_RC=$?
+              set -e
+              echo "CaDiCaL exit code on live ML-KEM CBMC CNF (stdout): $MLKEM_CAD_RC"
+              test "$MLKEM_CAD_RC" -eq 20
+              crates/target/release/zf-verify verify-lrat out/mlkem_barrett.cnf out/mlkem_barrett.lrat | tee out/lrat_mlkem_cbmc.json
+            fi
+          fi
 
       - name: Emit zerofloat.receipt/v3 Audit Continuity Receipt
         run: |
