@@ -1,0 +1,184 @@
+name: ZeroFloat Composite Action E2E (guard + Kani + Verus + LRAT + Lean 4)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "action.yml"
+      - "demos/mlkem-rust-kani/**"
+      - "demos/mlkem-rust-verus/**"
+      - "demos/bv-lrat-cert/**"
+      - "crates/zf-verify/src/lrat.rs"
+      - "crates/zf-verify/src/arena_kernel.rs"
+      - "quorum/quorum_receipt_v1.py"
+      - "spec/QUORUM_RECEIPT_v1.schema.json"
+      - ".github/workflows/zerofloat-action-e2e.yml"
+  pull_request:
+    paths:
+      - "action.yml"
+      - "demos/mlkem-rust-kani/**"
+      - "demos/mlkem-rust-verus/**"
+      - "demos/bv-lrat-cert/**"
+      - "crates/zf-verify/src/lrat.rs"
+      - "crates/zf-verify/src/arena_kernel.rs"
+      - "quorum/quorum_receipt_v1.py"
+      - "spec/QUORUM_RECEIPT_v1.schema.json"
+      - ".github/workflows/zerofloat-action-e2e.yml"
+  workflow_dispatch:
+
+jobs:
+  action-guard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Positive Day-1 zf-guard gate via composite action
+        id: guard_ok
+        uses: ./
+        with:
+          mode: guard
+          scan_sources: demos/mlkem-rust-kani/src/lib.rs
+          pin_files: demos/mlkem-rust-kani/src/lib.rs
+          receipt_path: out/guard_receipt.v1.intoto.json
+          artifact_name: zerofloat-action-guard-receipt
+
+      - name: Negative test — zf-guard MUST reject unsafe / FFI / hax_lib::opaque
+        run: |
+          mkdir -p /tmp/bad_escape
+          cat <<'EOF' > /tmp/bad_escape/lib.rs
+          #[hax_lib::opaque]
+          extern "C" { fn external_c(); }
+          pub fn sneaky() { unsafe { external_c(); } }
+          EOF
+          set +e
+          python3 quorum/quorum_receipt_v1.py emit-guard \
+            --scan-sources /tmp/bad_escape/lib.rs \
+            --pin-files /tmp/bad_escape/lib.rs \
+            --out /tmp/bad_escape/receipt.json
+          RC=$?
+          set -e
+          if [ "$RC" -ne 1 ]; then
+            echo "Expected REJECT (exit 1) on escape hatches, got $RC" >&2
+            exit 1
+          fi
+          echo "Negative zf-guard escape firewall test PASSED (fail-closed exit 1)"
+
+  action-kani:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Rust Kani (#[kani::proof]) ML-KEM verification + zf-guard via composite action
+        id: kani_ok
+        uses: ./
+        with:
+          mode: kani
+          kani_manifest: demos/mlkem-rust-kani/Cargo.toml
+          kani_harnesses: mlkem_barrett_reduce_sound,mlkem_montgomery_reduce_sound,mlkem_mod_add_sub_roundtrip
+          scan_sources: demos/mlkem-rust-kani/src/lib.rs
+          pin_files: demos/mlkem-rust-kani/src/lib.rs
+          receipt_path: out/kani_receipt.v1.intoto.json
+          artifact_name: zerofloat-action-kani-receipt
+
+      - name: Print authentic Rust Kani in-toto Statement v1 receipt
+        run: |
+          echo "## ZeroFloat Rust Kani Quorum Receipt (in-toto Statement v1)" >> "$GITHUB_STEP_SUMMARY"
+          echo '```json' >> "$GITHUB_STEP_SUMMARY"
+          cat out/kani_receipt.v1.intoto.json >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          cat out/kani_receipt.v1.intoto.json
+
+  action-lean4:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Lean 4 dual-kernel ML-KEM verification via composite action
+        id: lean_ok
+        uses: ./
+        with:
+          mode: lean4
+          lean_module: ZeroFloat.Demos.MlKemModArith
+          lean_roots: ZeroFloat.Demos.MlKemModArith.mlkem_modulus_ntt_friendly,ZeroFloat.Demos.MlKemModArith.montgomery_qinv_unit,ZeroFloat.Demos.MlKemModArith.montgomery_qinv_neg_zero,ZeroFloat.Demos.MlKemModArith.barrett_mul_bounds,ZeroFloat.Demos.MlKemModArith.barrett_reduce_lt_q,ZeroFloat.Demos.MlKemModArith.barrett_reduce_mod_eq,ZeroFloat.Demos.MlKemModArith.montgomery_reduce_sound,ZeroFloat.Demos.MlKemModArith.modAdd_spec,ZeroFloat.Demos.MlKemModArith.modSub_spec,ZeroFloat.Demos.MlKemModArith.ntt_butterfly_roundtrip
+          scan_sources: lean/ZeroFloat/Demos/MlKemModArith.lean
+          receipt_path: out/lean4_receipt.v1.intoto.json
+          artifact_name: zerofloat-action-lean4-receipt
+
+  action-verus:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Rust Verus ML-KEM verification + zf-guard via composite action
+        id: verus_ok
+        uses: ./
+        with:
+          mode: verus
+          verus_command: verus demos/mlkem-rust-verus/mlkem_verus.rs
+          scan_sources: demos/mlkem-rust-verus/mlkem_verus.rs
+          pin_files: demos/mlkem-rust-verus/mlkem_verus.rs
+          receipt_path: out/verus_receipt.v1.intoto.json
+          artifact_name: zerofloat-action-verus-receipt
+
+      - name: Print authentic Rust Verus in-toto Statement v1 receipt
+        run: |
+          echo "## ZeroFloat Rust Verus Quorum Receipt (in-toto Statement v1)" >> "$GITHUB_STEP_SUMMARY"
+          echo '```json' >> "$GITHUB_STEP_SUMMARY"
+          cat out/verus_receipt.v1.intoto.json >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          cat out/verus_receipt.v1.intoto.json
+
+      - name: Negative test — zf-guard MUST reject #[verifier::external_body] and assume()
+        run: |
+          mkdir -p /tmp/bad_verus
+          cat <<'EOF' > /tmp/bad_verus/bad.rs
+          #[verifier::external_body]
+          pub fn cheated(x: u32) -> u32 { assume(x < 3329); x }
+          EOF
+          echo "verification results:: 1 verified, 0 errors" > /tmp/bad_verus/verus.log
+          set +e
+          python3 quorum/quorum_receipt_v1.py emit-verus \
+            --verifier-log /tmp/bad_verus/verus.log \
+            --verifier-exit-code 0 \
+            --verifier-toolchain "verus-neg-test" \
+            --scan-sources /tmp/bad_verus/bad.rs \
+            --pin-files /tmp/bad_verus/bad.rs \
+            --out /tmp/bad_verus/receipt.json
+          RC=$?
+          set -e
+          if [ "$RC" -ne 1 ]; then
+            echo "Expected REJECT (exit 1) on Verus external_body/assume escape, got $RC" >&2
+            exit 1
+          fi
+          echo "Negative Verus escape firewall test PASSED (fail-closed exit 1)"
+
+  action-lrat:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Clean-room Rust LRAT verification + in-toto receipt via composite action
+        id: lrat_ok
+        uses: ./
+        with:
+          mode: lrat
+          lrat_cnf: demos/bv-lrat-cert/xor_involution.cnf
+          lrat_proof: demos/bv-lrat-cert/xor_involution.lrat
+          scan_sources: crates/zf-verify/src/lrat.rs
+          pin_files: demos/bv-lrat-cert/xor_involution.cnf,demos/bv-lrat-cert/xor_involution.lrat
+          receipt_path: out/lrat_receipt.v1.intoto.json
+          artifact_name: zerofloat-action-lrat-receipt
+
+      - name: Negative test — verify-lrat MUST reject tampered LRAT hint
+        run: |
+          sed 's/11 -1 -2 0 1 7 10 0/11 -1 -2 0 1 8 10 0/' demos/bv-lrat-cert/xor_involution.lrat > /tmp/tampered.lrat
+          set +e
+          crates/target/release/zf-verify verify-lrat demos/bv-lrat-cert/xor_involution.cnf /tmp/tampered.lrat
+          RC=$?
+          set -e
+          if [ "$RC" -ne 1 ]; then
+            echo "Expected REJECT (exit 1) on tampered LRAT proof, got $RC" >&2
+            exit 1
+          fi
+          echo "Negative LRAT tamper test PASSED (fail-closed exit 1)"

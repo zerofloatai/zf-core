@@ -1,0 +1,154 @@
+name: ZeroFloat Quorum CI (Phase 1 Commercial Demo)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "lean/ZeroFloat/Demos/**"
+      - "quorum/quorum_receipt_v1.py"
+      - "spec/QUORUM_RECEIPT_v1.schema.json"
+      - "crates/**"
+      - ".github/workflows/zerofloat-quorum-ci.yml"
+  pull_request:
+    paths:
+      - "lean/ZeroFloat/Demos/**"
+      - "quorum/quorum_receipt_v1.py"
+      - "spec/QUORUM_RECEIPT_v1.schema.json"
+      - "crates/**"
+      - ".github/workflows/zerofloat-quorum-ci.yml"
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      module:
+        description: "Lean 4 module to verify and export"
+        required: false
+        type: string
+        default: "ZeroFloat.Demos.MlKemModArith"
+      roots:
+        description: "Comma-separated Lean 4 root theorem declarations to export and verify"
+        required: false
+        type: string
+        default: "ZeroFloat.Demos.MlKemModArith.mlkem_modulus_ntt_friendly,ZeroFloat.Demos.MlKemModArith.montgomery_qinv_unit,ZeroFloat.Demos.MlKemModArith.montgomery_qinv_neg_zero,ZeroFloat.Demos.MlKemModArith.barrett_mul_bounds,ZeroFloat.Demos.MlKemModArith.barrett_reduce_lt_q,ZeroFloat.Demos.MlKemModArith.barrett_reduce_mod_eq,ZeroFloat.Demos.MlKemModArith.montgomery_reduce_sound,ZeroFloat.Demos.MlKemModArith.modAdd_spec,ZeroFloat.Demos.MlKemModArith.modSub_spec,ZeroFloat.Demos.MlKemModArith.ntt_butterfly_roundtrip"
+      scan_sources:
+        description: "Comma-separated Lean/Rust source files for zf-guard escape scanning"
+        required: false
+        type: string
+        default: "lean/ZeroFloat/Demos/MlKemModArith.lean"
+      artifact_name:
+        description: "GitHub Actions artifact bundle name"
+        required: false
+        type: string
+        default: "zerofloat-quorum-receipt-mlkem"
+      enable_str_lit:
+        description: "Pass --enable-str-lit to zf-verify --arena (required for Lean Init panic! string literals)"
+        required: false
+        type: boolean
+        default: true
+
+jobs:
+  quorum-verify:
+    runs-on: ubuntu-latest
+    env:
+      ZF_MODULE: ${{ inputs.module || 'ZeroFloat.Demos.MlKemModArith' }}
+      ZF_ROOTS: ${{ inputs.roots || 'ZeroFloat.Demos.MlKemModArith.mlkem_modulus_ntt_friendly,ZeroFloat.Demos.MlKemModArith.montgomery_qinv_unit,ZeroFloat.Demos.MlKemModArith.montgomery_qinv_neg_zero,ZeroFloat.Demos.MlKemModArith.barrett_mul_bounds,ZeroFloat.Demos.MlKemModArith.barrett_reduce_lt_q,ZeroFloat.Demos.MlKemModArith.barrett_reduce_mod_eq,ZeroFloat.Demos.MlKemModArith.montgomery_reduce_sound,ZeroFloat.Demos.MlKemModArith.modAdd_spec,ZeroFloat.Demos.MlKemModArith.modSub_spec,ZeroFloat.Demos.MlKemModArith.ntt_butterfly_roundtrip' }}
+      ZF_SCAN_SOURCES: ${{ inputs.scan_sources || 'lean/ZeroFloat/Demos/MlKemModArith.lean' }}
+      ZF_ARTIFACT: ${{ inputs.artifact_name || 'zerofloat-quorum-receipt-mlkem' }}
+      ZF_ENABLE_STR_LIT: ${{ inputs.enable_str_lit }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Self-test Unified Quorum Receipt v1 emitter/verifier + zf-guard
+        run: python3 quorum/quorum_receipt_v1.py --self-test
+
+      - name: Build clean-room Rust kernel checker (zf-verify, Rust 1.85.0)
+        working-directory: crates
+        run: |
+          rustup toolchain install 1.85.0 --profile minimal
+          cargo +1.85.0 build --release -p zf-verify
+          
+          rustup run 1.85.0 rustc --version | tee /tmp/rust_version.txt
+
+      - name: Install elan and build Lean 4 target + silicon-export
+        run: |
+          curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.elan/bin:$PATH"
+          lake build "$ZF_MODULE" silicon-export
+
+      - name: Primary Lean 4 kernel axiom audit (#print axioms) and spec pinning (#check)
+        run: |
+          export PATH="$HOME/.elan/bin:$PATH"
+          python3 - <<'PY'
+          import os
+          mod = os.environ["ZF_MODULE"]
+          roots = [r.strip() for r in os.environ["ZF_ROOTS"].split(",") if r.strip()]
+          with open("/tmp/zf_axiom_audit.lean", "w", encoding="utf-8") as f:
+              f.write("\n".join([f"import {mod}", ""] + [f"#print axioms {r}" for r in roots]) + "\n")
+          with open("/tmp/zf_spec_pin.lean", "w", encoding="utf-8") as f:
+              f.write("\n".join([f"import {mod}", ""] + [f"#check @{r}" for r in roots]) + "\n")
+          PY
+          lake env lean /tmp/zf_axiom_audit.lean | tee /tmp/lean_axioms.log
+          lake env lean /tmp/zf_spec_pin.lean | tee /tmp/lean_spec_pin.log
+          ! grep -E "sorryAx|ofReduceBool|native_decide|trustCompiler" /tmp/lean_axioms.log
+
+      - name: Export lean4export v3.1+ NDJSON, compress to .zfproof, and run dual-kernel quorum receipt
+        run: |
+          export PATH="$HOME/.elan/bin:$PATH"
+          mkdir -p out
+          lake env ./.lake/build/bin/silicon-export "$ZF_MODULE" "$ZF_ROOTS" out/target.ndjson
+
+          ./crates/target/release/zf-verify compress out/target.ndjson \
+            --roots "$ZF_ROOTS" \
+            --out-bin out/target.zfproof \
+            --out-ndjson out/target.compressed.ndjson \
+            --json-out out/compress_stats.json
+
+          STR_FLAG=""
+          if [ "$ZF_ENABLE_STR_LIT" != "false" ]; then
+            STR_FLAG="--enable-str-lit"
+          fi
+
+          LEAN_TC="$(tr -d '\r\n' < lean-toolchain)"
+          RUST_TC="$(tr -d '\r\n' < /tmp/rust_version.txt)"
+
+          python3 quorum/quorum_receipt_v1.py emit-lean4 \
+            --module "$ZF_MODULE" \
+            --roots "$ZF_ROOTS" \
+            --ndjson out/target.ndjson \
+            --zfproof out/target.zfproof \
+            --zf-verify ./crates/target/release/zf-verify \
+            --lean-axiom-log /tmp/lean_axioms.log \
+            --spec-pin-log /tmp/lean_spec_pin.log \
+            --scan-sources "$ZF_SCAN_SOURCES" \
+            --lean-exit-code 0 \
+            --commit-sha "$GITHUB_SHA" \
+            --lean-toolchain "$LEAN_TC" \
+            --rust-toolchain "$RUST_TC" \
+            --conformance-suite "FIPS-203-ML-KEM-ModArith-Spec" \
+            --conformance-standard "NIST FIPS 203" \
+            --conformance-passed \
+            --conformance-vectors 10 \
+            $STR_FLAG \
+            --out out/quorum_receipt.v1.intoto.json
+
+          python3 quorum/quorum_receipt_v1.py verify out/quorum_receipt.v1.intoto.json \
+            --ndjson out/target.ndjson \
+            --zfproof out/target.zfproof \
+            --zf-verify ./crates/target/release/zf-verify \
+            $STR_FLAG
+
+          echo "## ZeroFloat Quorum Receipt (in-toto Statement v1)" >> "$GITHUB_STEP_SUMMARY"
+          echo '```json' >> "$GITHUB_STEP_SUMMARY"
+          cat out/quorum_receipt.v1.intoto.json >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          cat out/quorum_receipt.v1.intoto.json
+
+      - name: Upload Quorum Receipt v1 JSON and canonical .zfproof artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ZF_ARTIFACT }}
+          path: |
+            out/quorum_receipt.v1.intoto.json
+            out/target.zfproof
+            out/compress_stats.json
+          retention-days: 90

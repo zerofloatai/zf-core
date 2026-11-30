@@ -1,0 +1,107 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://zerofloat.ai/attestation/audit-continuity-receipt/v3/schema.json",
+  "title": "ZeroFloat Audit Continuity Receipt (in-toto Statement v1 / v3)",
+  "description": "DSSE / SLSA Build L3 compatible in-toto Statement v1 Audit Continuity Receipt binding compiled Rust MIR/binary subjects, CaDiCaL LRAT UNSAT certificates verified by zero-unsafe zf-verify, semantic anti-vacuity checks, and per-symbol normalized unsafe/FFI body hashes.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["_type", "subject", "predicateType", "predicate"],
+  "properties": {
+    "_type": { "const": "https://in-toto.io/Statement/v1" },
+    "subject": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "digest"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "digest": {
+            "type": "object",
+            "required": ["sha256"],
+            "properties": {
+              "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+            }
+          }
+        }
+      }
+    },
+    "predicateType": { "const": "https://zerofloat.ai/attestation/audit-continuity-receipt/v3" },
+    "predicate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "receipt_kind",
+        "backend",
+        "subject_kind",
+        "commit_sha",
+        "target_roots",
+        "toolchain",
+        "quorum_verdict",
+        "anti_vacuity",
+        "lrat_verification",
+        "symbol_boundary_audit",
+        "axiom_audit",
+        "generated_at_utc",
+        "predicate_sha256"
+      ],
+      "properties": {
+        "schema_version": { "const": "3.0.0" },
+        "receipt_kind": { "const": "audit_continuity_receipt" },
+        "backend": { "enum": ["rust-kani-lrat", "zf-guard", "sat-lrat", "lean4"] },
+        "subject_kind": { "enum": ["compiled_mir", "compiled_binary", "cnf_lrat", "zfproof", "symbol_manifest"] },
+        "commit_sha": { "type": "string" },
+        "target_roots": { "type": "array", "items": { "type": "string" } },
+        "toolchain": { "type": "object" },
+        "quorum_verdict": { "enum": ["ACCEPT", "REJECT", "DECLINE"] },
+        "anti_vacuity": {
+          "type": "object",
+          "required": ["unwinding_assertions_enforced", "cover_checks_total", "cover_checks_satisfied", "passed"],
+          "properties": {
+            "unwinding_assertions_enforced": { "type": "boolean" },
+            "cover_checks_total": { "type": "integer", "minimum": 0 },
+            "cover_checks_satisfied": { "type": "integer", "minimum": 0 },
+            "passed": { "type": "boolean" }
+          }
+        },
+        "lrat_verification": {
+          "type": "object",
+          "required": ["enabled", "checker", "exit_code", "cnf_sha256", "lrat_sha256", "passed"],
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "checker": { "type": "string" },
+            "exit_code": { "type": "integer" },
+            "cnf_sha256": { "type": "string" },
+            "lrat_sha256": { "type": "string" },
+            "passed": { "type": "boolean" }
+          }
+        },
+        "symbol_boundary_audit": {
+          "type": "object",
+          "required": ["baseline_path", "checked_symbols", "drift_findings", "unallowlisted_escapes", "passed"],
+          "properties": {
+            "baseline_path": { "type": "string" },
+            "checked_symbols": { "type": "object" },
+            "drift_findings": { "type": "array", "items": { "type": "object" } },
+            "unallowlisted_escapes": { "type": "array", "items": { "type": "object" } },
+            "passed": { "type": "boolean" }
+          }
+        },
+        "axiom_audit": {
+          "type": "object",
+          "required": ["observed_axioms", "compiler_reflection", "banned_axioms_found", "passed"],
+          "properties": {
+            "observed_axioms": { "type": "array", "items": { "type": "string" } },
+            "compiler_reflection": { "type": "boolean" },
+            "banned_axioms_found": { "type": "array", "items": { "type": "string" } },
+            "passed": { "type": "boolean" }
+          }
+        },
+        "generated_at_utc": { "type": "string" },
+        "predicate_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      }
+    }
+  }
+}

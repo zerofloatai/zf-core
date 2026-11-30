@@ -1,0 +1,30 @@
+{
+  "schema_version": "3.0.0",
+  "receipt_kind": "audit_continuity_scorecard",
+  "repository": "https://github.com/zerofloatai/zf-core",
+  "lean_toolchain": "leanprover/lean4:v4.37.0",
+  "checker": "zf-verify --arena --enable-str-lit (#![forbid(unsafe_code)], 0-crate CIC kernel)",
+  "ci_run_id": 46322705599,
+  "adversarial_kernel_self_audit": {
+    "lean4_14576_indexed_and_arity_proj_guard": "HARDENED_AND_TESTED",
+    "lean4_16730_wrong_structure_proj_guard": "ENFORCED_AND_TESTED",
+    "def_eq_memo_scope_and_fuel_isolation": "TESTED",
+    "nat_str_literal_boundary_isolation": "ENFORCED"
+  },
+  "targets": [
+    { "target": "BitVec.and", "ndjson_bytes": 3107056, "decls_verified": 971, "verdict": "ACCEPT", "compiler_reflection": false },
+    { "target": "BitVec.xor", "ndjson_bytes": 1232698, "decls_verified": 492, "verdict": "ACCEPT", "compiler_reflection": false },
+    { "target": "BitVec.mul", "ndjson_bytes": 458894, "decls_verified": 211, "verdict": "ACCEPT", "compiler_reflection": false },
+    { "target": "BitVec.udiv", "ndjson_bytes": 579352, "decls_verified": 247, "verdict": "ACCEPT", "compiler_reflection": false },
+    { "target": "UInt64.xor", "ndjson_bytes": 1234829, "decls_verified": 496, "verdict": "ACCEPT", "compiler_reflection": false },
+    { "target": "ByteArray.extract", "ndjson_bytes": 429252, "decls_verified": 199, "verdict": "ACCEPT", "compiler_reflection": false },
+    { "target": "Array.swap", "ndjson_bytes": 702441, "decls_verified": 329, "verdict": "ACCEPT", "compiler_reflection": false },
+    { "target": "Std.HashMap.insert", "ndjson_bytes": 8987634, "decls_verified": 2241, "verdict": "ACCEPT", "compiler_reflection": false },
+    { "target": "ZeroFloat.Demos.BvDecideKillTest.keccak_xor_inv", "ndjson_bytes": 84209981, "verdict": "DECLINE", "reason": "StepBudgetExceeded", "compiler_reflection": true, "reflection_axiom": "_native.bv_decide.ax_1_5" },
+    { "target": "ZeroFloat.Demos.BvDecideKillTest.mlkem_coeff_mask_id", "ndjson_bytes": 84772430, "verdict": "DECLINE", "reason": "StepBudgetExceeded", "compiler_reflection": true, "reflection_axiom": "_native.bv_decide.ax_1_5" }
+  ],
+  "upstream_escape_census": {
+    "celabshq/libcrux": { "rs_files": 687, "lean_files": 3, "hax_opaque": 94, "rust_unsafe": 354, "rust_ffi_extern": 513 },
+    "Verified-zkEVM/clean": { "rs_files": 16, "lean_files": 329, "native_decide": 148, "bv_decide": 6, "sorry": 10 }
+  }
+}

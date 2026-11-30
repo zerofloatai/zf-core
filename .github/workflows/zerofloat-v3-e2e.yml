@@ -1,0 +1,199 @@
+name: ZeroFloat v3 Audit Continuity E2E (Compiled MIR + CaDiCaL LRAT + Anti-Vacuity + Mutant-Kill + zf-guard v3)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "quorum/zf_receipt_v3.py"
+      - "spec/ZEROFLOAT_RECEIPT_v3.schema.json"
+      - ".zerofloat/audit-baseline.json"
+      - "demos/mlkem-rust-kani/**"
+      - "demos/bv-lrat-cert/**"
+      - "crates/zf-verify/**"
+      - ".github/workflows/zerofloat-v3-e2e.yml"
+  pull_request:
+    paths:
+      - "quorum/zf_receipt_v3.py"
+      - "spec/ZEROFLOAT_RECEIPT_v3.schema.json"
+      - ".zerofloat/audit-baseline.json"
+      - "demos/mlkem-rust-kani/**"
+      - "demos/bv-lrat-cert/**"
+      - "crates/zf-verify/**"
+      - ".github/workflows/zerofloat-v3-e2e.yml"
+  workflow_dispatch:
+
+jobs:
+  kani-v3-mir-lrat:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Run zf_receipt_v3.py unit self-tests
+        run: python3 quorum/zf_receipt_v3.py --self-test
+
+      - name: Build zero-unsafe zf-verify binary
+        run: |
+          rustup toolchain install 1.85.0 --profile minimal
+          (cd crates && cargo +1.85.0 build --release --bin zf-verify)
+
+      - name: Emit compiled Rust MIR artifact (subject[0] compiled_mir)
+        run: |
+          mkdir -p out
+          rustc --crate-type lib --emit=mir -o out/mlkem_rust_kani.mir demos/mlkem-rust-kani/src/lib.rs
+          sha256sum out/mlkem_rust_kani.mir
+
+      - name: Install Kani & run with --unwinding-assertions + kani::cover! anti-vacuity
+        run: |
+          if ! command -v cargo-kani >/dev/null 2>&1; then
+            cargo install --locked kani-verifier
+            cargo kani setup
+          fi
+          set +e
+          cargo kani --manifest-path demos/mlkem-rust-kani/Cargo.toml \
+            -Z unstable-options --cbmc-args --unwinding-assertions 2>&1 | tee out/kani_v3.log
+          KANI_RC=${PIPESTATUS[0]}
+          set -e
+          echo "KANI_RC=$KANI_RC" >> "$GITHUB_ENV"
+          echo "KANI_VER=$(cargo kani --version | tr -d '\r\n')" >> "$GITHUB_ENV"
+          test "$KANI_RC" -eq 0
+
+      - name: Generate live CaDiCaL LRAT UNSAT proof & verify via zero-unsafe zf-verify verify-lrat
+        run: |
+          CADICAL_BIN="$(find "$HOME/.kani" /usr/bin /usr/local/bin -name cadical -type f 2>/dev/null | head -n 1 || true)"
+          if [ -z "$CADICAL_BIN" ]; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq cadical
+            CADICAL_BIN="$(command -v cadical)"
+          fi
+          echo "Using CaDiCaL: $CADICAL_BIN ($("$CADICAL_BIN" --version))"
+          set +e
+          "$CADICAL_BIN" --lrat --no-binary demos/bv-lrat-cert/xor_involution.cnf out/cadical_xor.lrat
+          CAD_RC=$?
+          set -e
+          # CaDiCaL returns 20 for UNSAT
+          test "$CAD_RC" -eq 20
+          crates/target/release/zf-verify verify-lrat demos/bv-lrat-cert/xor_involution.cnf out/cadical_xor.lrat | tee out/lrat_v3.json
+
+      - name: Emit zerofloat.receipt/v3 Audit Continuity Receipt
+        run: |
+          python3 quorum/zf_receipt_v3.py emit-kani-v3 \
+            --compiled-mir out/mlkem_rust_kani.mir \
+            --kani-log out/kani_v3.log \
+            --kani-exit-code "$KANI_RC" \
+            --kani-toolchain "$KANI_VER" \
+            --cnf-file demos/bv-lrat-cert/xor_involution.cnf \
+            --lrat-file out/cadical_xor.lrat \
+            --lrat-exit-code 0 \
+            --scan-sources demos/mlkem-rust-kani/src/lib.rs \
+            --baseline .zerofloat/audit-baseline.json \
+            --harnesses mlkem_barrett_reduce_sound,mlkem_montgomery_reduce_sound,mlkem_mod_add_sub_roundtrip \
+            --commit-sha "$GITHUB_SHA" \
+            --out out/mlkem_v3_audit_continuity.intoto.json
+          cat out/mlkem_v3_audit_continuity.intoto.json
+
+      - name: Upload ZeroFloat v3 Audit Continuity Receipt
+        uses: actions/upload-artifact@v4
+        with:
+          name: zerofloat-v3-audit-continuity-receipt
+          path: |
+            out/mlkem_v3_audit_continuity.intoto.json
+            out/mlkem_rust_kani.mir
+            out/cadical_xor.lrat
+            out/lrat_v3.json
+
+  negative-gates-v3:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Negative Gate 1 — 1-Byte Logic Change Inside Allowlisted unsafe Block MUST Exit 1
+        run: |
+          mkdir -p /tmp/neg_unsafe
+          cat <<'EOF' > /tmp/neg_unsafe/ct.rs
+          pub unsafe fn ct_cmov(dst: *mut u8, src: *const u8) {
+              *dst = *src;
+          }
+          EOF
+          python3 quorum/zf_receipt_v3.py init-baseline \
+            --scan-sources /tmp/neg_unsafe/ct.rs \
+            --out /tmp/neg_unsafe/audit-baseline.json
+          # Confirm baseline passes first
+          python3 quorum/zf_receipt_v3.py guard \
+            --scan-sources /tmp/neg_unsafe/ct.rs \
+            --baseline /tmp/neg_unsafe/audit-baseline.json \
+            --out /tmp/neg_unsafe/ok_receipt.json
+          # Inject 1-byte logic change inside allowlisted unsafe body
+          sed -i 's/\*dst = \*src;/\*dst = \*src ^ 1;/' /tmp/neg_unsafe/ct.rs
+          set +e
+          python3 quorum/zf_receipt_v3.py guard \
+            --scan-sources /tmp/neg_unsafe/ct.rs \
+            --baseline /tmp/neg_unsafe/audit-baseline.json \
+            --out /tmp/neg_unsafe/drift_receipt.json
+          RC=$?
+          set -e
+          if [ "$RC" -ne 1 ]; then
+            echo "Expected REJECT (exit 1) on 1-byte unsafe body drift, got $RC" >&2
+            exit 1
+          fi
+          echo "Negative Gate 1 (1-byte unsafe symbol-body drift) PASSED (exit 1)"
+
+      - name: Install Kani for Mutant-Kill & Vacuity-Kill Gates
+        run: |
+          if ! command -v cargo-kani >/dev/null 2>&1; then
+            cargo install --locked kani-verifier
+            cargo kani setup
+          fi
+
+      - name: Negative Gate 2 — Mutant-Kill (1-operator boundary bug MUST flip receipt to REJECT)
+        run: |
+          cp -r demos/mlkem-rust-kani /tmp/mutant_crate
+          # Mutate `if r >= Q` -> `if r > Q` (off-by-one Barrett bug!)
+          sed -i 's/if r >= Q {/if r > Q {/' /tmp/mutant_crate/src/lib.rs
+          rustc --crate-type lib --emit=mir -o /tmp/mutant_crate/mut.mir /tmp/mutant_crate/src/lib.rs
+          set +e
+          cargo kani --manifest-path /tmp/mutant_crate/Cargo.toml --harness mlkem_barrett_reduce_sound \
+            -Z unstable-options --cbmc-args --unwinding-assertions > /tmp/mutant_crate/kani.log 2>&1
+          KANI_RC=$?
+          python3 quorum/zf_receipt_v3.py emit-kani-v3 \
+            --compiled-mir /tmp/mutant_crate/mut.mir \
+            --kani-log /tmp/mutant_crate/kani.log \
+            --kani-exit-code "$KANI_RC" \
+            --kani-toolchain "kani-mutant-kill" \
+            --scan-sources /tmp/mutant_crate/src/lib.rs \
+            --baseline .zerofloat/audit-baseline.json \
+            --out /tmp/mutant_crate/receipt.json
+          REC_RC=$?
+          set -e
+          if [ "$KANI_RC" -eq 0 ] || [ "$REC_RC" -ne 1 ]; then
+            echo "Mutant survived! KANI_RC=$KANI_RC REC_RC=$REC_RC" >&2
+            exit 1
+          fi
+          echo "Negative Gate 2 (Mutant-Kill) PASSED (KANI_RC=$KANI_RC, RECEIPT_RC=$REC_RC)"
+
+      - name: Negative Gate 3 — Anti-Vacuity (assume(false) MUST fail cover! check and exit 1)
+        run: |
+          cp -r demos/mlkem-rust-kani /tmp/vacuous_crate
+          # Inject kani::assume(false) into barrett harness
+          sed -i 's/if a < Q \* Q {/kani::assume(false); if a < Q * Q {/' /tmp/vacuous_crate/src/lib.rs
+          rustc --crate-type lib --emit=mir -o /tmp/vacuous_crate/vac.mir /tmp/vacuous_crate/src/lib.rs
+          set +e
+          cargo kani --manifest-path /tmp/vacuous_crate/Cargo.toml --harness mlkem_barrett_reduce_sound \
+            -Z unstable-options --cbmc-args --unwinding-assertions > /tmp/vacuous_crate/kani.log 2>&1
+          KANI_RC=$?
+          python3 quorum/zf_receipt_v3.py emit-kani-v3 \
+            --compiled-mir /tmp/vacuous_crate/vac.mir \
+            --kani-log /tmp/vacuous_crate/kani.log \
+            --kani-exit-code "$KANI_RC" \
+            --kani-toolchain "kani-vacuity-kill" \
+            --scan-sources /tmp/vacuous_crate/src/lib.rs \
+            --baseline .zerofloat/audit-baseline.json \
+            --out /tmp/vacuous_crate/receipt.json
+          REC_RC=$?
+          set -e
+          if [ "$REC_RC" -ne 1 ]; then
+            echo "Vacuous harness was not rejected! KANI_RC=$KANI_RC REC_RC=$REC_RC" >&2
+            cat /tmp/vacuous_crate/kani.log
+            exit 1
+          fi
+          echo "Negative Gate 3 (Anti-Vacuity assume(false)) PASSED (RECEIPT_RC=$REC_RC)"

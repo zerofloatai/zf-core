@@ -1,0 +1,23 @@
+[workspace]
+resolver = "2"
+members = [
+    "zf-format",
+    "zf-core",
+    "zf-inductive",
+    "zf-verify",
+    "zf-mutants",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+# Oldest supported toolchain: the arena Docker image builds with rust:1.85.
+rust-version = "1.85"
+license = "Apache-2.0 OR MIT"
+repository = "https://github.com/zerofloatai/zf-core"
+homepage = "https://zerofloat.ai"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+overflow-checks = true

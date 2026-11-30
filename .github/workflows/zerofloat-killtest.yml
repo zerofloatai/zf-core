@@ -1,0 +1,201 @@
+name: ZeroFloat Real-World Kill-Test (libcrux + Clean + bv_decide)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "lean/ZeroFloat/Demos/BvDecideKillTest.lean"
+      - ".github/workflows/zerofloat-killtest.yml"
+  workflow_dispatch:
+
+jobs:
+  killtest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Build zf-verify (zf-verify --release, Rust 1.85.0)
+        working-directory: crates
+        run: |
+          rustup toolchain install 1.85.0 --profile minimal
+          cargo +1.85.0 build --release -p zf-verify
+          
+
+      - name: Install elan and build silicon-export + BvDecideKillTest
+        run: |
+          curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.elan/bin:$PATH"
+          lake build silicon-export ZeroFloat.Demos.BvDecideKillTest
+
+      - name: Shallow-clone upstream celabshq/libcrux and Verified-zkEVM/clean for empirical census
+        run: |
+          mkdir -p /tmp/upstream
+          git clone --depth 1 https://github.com/celabshq/libcrux.git /tmp/upstream/libcrux
+          git clone --depth 1 https://github.com/Verified-zkEVM/clean.git /tmp/upstream/clean
+
+      - name: Run kill-test catalog (upstream census + bv_decide export + Init/Std PQC/ZK sweep)
+        run: |
+          export PATH="$HOME/.elan/bin:$PATH"
+          mkdir -p out/killtest
+          python3 - <<'PY'
+          import json, os, re, subprocess
+          from pathlib import Path
+
+          zf = Path("crates/target/release/zf-verify")
+          sexp = Path(".lake/build/bin/silicon-export")
+          out_dir = Path("out/killtest")
+
+          def census_repo(name: str, root: Path) -> dict:
+              lean_files = sorted(root.rglob("*.lean"))
+              rs_files = sorted(root.rglob("*.rs"))
+              patterns = {
+                  "bv_decide": re.compile(r"\bbv_decide\b"),
+                  "native_decide": re.compile(r"\bnative_decide\b"),
+                  "sorry": re.compile(r"\bsorry\b"),
+                  "admit": re.compile(r"\badmit\b"),
+                  "axiom_decl": re.compile(r"^\s*(?:private\s+|protected\s+)?axiom\s+", re.MULTILINE),
+                  "hax_opaque": re.compile(r"#\[hax_lib::opaque\]"),
+                  "verus_external_body": re.compile(r"#\[verifier::external_body\]"),
+                  "rust_unsafe": re.compile(r"\bunsafe\s*(?:\{|fn\b|impl\b|trait\b)"),
+                  "rust_ffi_extern": re.compile(r'\bextern\s+"[^"]+"\s*(?:\{|fn\b)'),
+              }
+              counts = {k: 0 for k in patterns}
+              file_hits = {k: [] for k in patterns}
+              for f in lean_files + rs_files:
+                  txt = f.read_text(encoding="utf-8", errors="replace")
+                  is_lean = f.suffix == ".lean"
+                  for k, pat in patterns.items():
+                      if k in ("bv_decide", "native_decide", "sorry", "admit", "axiom_decl") and not is_lean:
+                          continue
+                      if k in ("hax_opaque", "verus_external_body", "rust_unsafe", "rust_ffi_extern") and is_lean:
+                          continue
+                      hits = len(pat.findall(txt))
+                      if hits:
+                          counts[k] += hits
+                          if len(file_hits[k]) < 8:
+                              file_hits[k].append(f"{f.relative_to(root)} ({hits})")
+              tc_files = [str(p.relative_to(root)) + "=" + p.read_text().strip() for p in sorted(root.rglob("lean-toolchain"))]
+              return {
+                  "repo": name,
+                  "lean_files": len(lean_files),
+                  "rs_files": len(rs_files),
+                  "lean_toolchains": tc_files[:10],
+                  "counts": counts,
+                  "sample_files": {k: v for k, v in file_hits.items() if v},
+              }
+
+          report = {
+              "upstream_census": [
+                  census_repo("celabshq/libcrux", Path("/tmp/upstream/libcrux")),
+                  census_repo("Verified-zkEVM/clean", Path("/tmp/upstream/clean")),
+              ],
+              "lean4_exports": [],
+          }
+
+          targets = [
+              ("bv_decide_keccak_xor", "ZeroFloat.Demos.BvDecideKillTest", "ZeroFloat.Demos.BvDecideKillTest.keccak_xor_inv"),
+              ("bv_decide_mlkem_mask", "ZeroFloat.Demos.BvDecideKillTest", "ZeroFloat.Demos.BvDecideKillTest.mlkem_coeff_mask_id"),
+              ("init_bitvec_and", "Init.Data.BitVec.Basic", "BitVec.and"),
+              ("init_bitvec_xor", "Init.Data.BitVec.Basic", "BitVec.xor"),
+              ("init_bitvec_mul", "Init.Data.BitVec.Basic", "BitVec.mul"),
+              ("init_bitvec_udiv", "Init.Data.BitVec.Basic", "BitVec.udiv"),
+              ("init_uint64_xor", "Init.Data.UInt.Basic", "UInt64.xor"),
+              ("init_bytearray_extract", "Init.Data.ByteArray.Basic", "ByteArray.extract"),
+              ("init_array_swap", "Init.Data.Array.Basic", "Array.swap"),
+              ("std_hashmap_insert", "Std.Data.HashMap.Basic", "Std.HashMap.insert"),
+              ("init_string_length", "Init.Data.String.Basic", "String.length"),
+          ]
+
+          for label, mod, root in targets:
+              nd = out_dir / f"{label}.ndjson"
+              # Check Lean #print axioms
+              ax_file = Path(f"/tmp/ax_{label}.lean")
+              ax_file.write_text(f"import {mod}\n#print axioms {root}\n", encoding="utf-8")
+              ax_proc = subprocess.run(["lake", "env", "lean", str(ax_file)], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+              ax_out = (ax_proc.stdout + ax_proc.stderr).decode("utf-8", errors="replace").strip()
+
+              exp_proc = subprocess.run(["lake", "env", str(sexp), mod, root, str(nd)], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+              if exp_proc.returncode != 0 or not nd.is_file():
+                  report["lean4_exports"].append({
+                      "label": label, "module": mod, "root": root,
+                      "export_ok": False,
+                      "export_err": (exp_proc.stdout + exp_proc.stderr).decode("utf-8", errors="replace").strip()[:300],
+                  })
+                  continue
+
+              with nd.open("rb") as f:
+                  chk = subprocess.run([str(zf), "--arena", "--enable-str-lit"], stdin=f, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+              stderr_msg = chk.stderr.decode("utf-8", errors="replace").strip()
+              status = {0: "ACCEPT", 1: "REJECT", 2: "DECLINE"}.get(chk.returncode, f"ERR({chk.returncode})")
+              fail_decl = ""
+              m = re.search(r"line\s+(\d+):", stderr_msg)
+              if m and chk.returncode != 0:
+                  ln = int(m.group(1))
+                  lines = nd.read_text(encoding="utf-8", errors="replace").splitlines()
+                  if 1 <= ln <= len(lines):
+                      names = {0: ""}
+                      for l in lines[:ln]:
+                          o = json.loads(l)
+                          if "in" in o:
+                              nid = o["in"]
+                              if "str" in o:
+                                  pre = names.get(o["str"]["pre"], "")
+                                  names[nid] = f"{pre}.{o['str']['str']}" if pre else o["str"]["str"]
+                              elif "num" in o:
+                                  pre = names.get(o["num"]["pre"], "")
+                                  names[nid] = f"{pre}.{o['num']['i']}" if pre else str(o["num"]["i"])
+                      fo = json.loads(lines[ln - 1])
+                      for k in ("thm", "def", "axiom", "opaque", "inductive", "quot"):
+                          if k in fo and isinstance(fo[k], dict) and "name" in fo[k]:
+                              fail_decl = f"{k} {names.get(fo[k]['name'], '?')}"
+
+              report["lean4_exports"].append({
+                  "label": label,
+                  "module": mod,
+                  "root": root,
+                  "export_ok": True,
+                  "ndjson_bytes": nd.stat().st_size,
+                  "ndjson_lines": sum(1 for _ in nd.open("rb")),
+                  "lean_axioms": ax_out.splitlines()[-1] if ax_out else "",
+                  "zf_verify_exit": chk.returncode,
+                  "zf_verify_status": status,
+                  "zf_verify_msg": stderr_msg,
+                  "failing_decl": fail_decl,
+              })
+
+          (out_dir / "killtest_report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+
+          md = ["# ZeroFloat Real-World Kill-Test Report\n"]
+          md.append("## 1. Upstream Repo Static Census (`libcrux` & `Verified-zkEVM/clean`)\n")
+          for c in report["upstream_census"]:
+              md.append(f"### `{c['repo']}` (`{c['lean_files']}` `.lean` files, `{c['rs_files']}` `.rs` files)\n")
+              md.append(f"- Toolchains: `{c['lean_toolchains']}`\n")
+              md.append(f"- Counts: `{json.dumps(c['counts'])}`\n")
+          md.append("\n## 2. Live `zf-verify --arena --enable-str-lit` Kill-Test Matrix\n")
+          md.append("| Target | NDJSON Bytes | Lines | Verdict | Failing Decl / Reason | Lean `#print axioms` |\n")
+          md.append("|---|---:|---:|---|---|---|\n")
+          for e in report["lean4_exports"]:
+              if not e.get("export_ok"):
+                  md.append(f"| `{e['label']}` | - | - | EXPORT_ERR | `{e.get('export_err','')[:80]}` | - |\n")
+              else:
+                  msg = e["zf_verify_msg"].replace("\n", " ")[:90]
+                  fd = e["failing_decl"] or "-"
+                  ax = e["lean_axioms"][:80]
+                  md.append(f"| `{e['label']}` | {e['ndjson_bytes']} | {e['ndjson_lines']} | **{e['zf_verify_status']} ({e['zf_verify_exit']})** | `{fd}` ({msg}) | `{ax}` |\n")
+          md_text = "".join(md)
+          (out_dir / "killtest_report.md").write_text(md_text, encoding="utf-8")
+          print(md_text)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as sf:
+              sf.write(md_text)
+          PY
+
+      - name: Upload Kill-Test Report Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: zerofloat-killtest-report
+          path: |
+            out/killtest/killtest_report.json
+            out/killtest/killtest_report.md
+          retention-days: 90

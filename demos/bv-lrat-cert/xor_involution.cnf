@@ -1,0 +1,13 @@
+c Bitblasted UNSAT obligation for Keccak/ML-KEM XOR involution: ((x ^ y) ^ y) != x
+c Vars: 1=x, 2=y, 3=(x^y), 4=((x^y)^y)
+p cnf 4 10
+-1 -2 -3 0
+-1 2 3 0
+1 -2 3 0
+1 2 -3 0
+-3 -2 -4 0
+-3 2 4 0
+3 -2 4 0
+3 2 -4 0
+1 4 0
+-1 -4 0

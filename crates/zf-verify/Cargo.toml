@@ -1,0 +1,16 @@
+[package]
+name = "zf-verify"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[[bin]]
+name = "zf-verify"
+path = "src/main.rs"
+
+[dependencies]
+zf-format = { path = "../zf-format" }
+zf-core = { path = "../zf-core" }

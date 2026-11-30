@@ -1,0 +1,291 @@
+name: "ZeroFloat Verify"
+description: "Fail-closed formal verification CI gate (zf-guard, Rust Kani, Verus, and Lean 4 dual-kernel zf-verify) emitting in-toto Statement v1 Quorum Receipts."
+author: "ZeroFloat (zerofloat.ai)"
+
+branding:
+  icon: "shield"
+  color: "gray-dark"
+
+inputs:
+  baseline:
+    description: 'Path to .zerofloat/audit-baseline.json'
+    required: false
+    default: '.zerofloat/audit-baseline.json'
+  fail-on-drift:
+    description: 'Fail CI on audit baseline drift'
+    required: false
+    default: 'true'
+  mode:
+    description: "Verification mode: guard (Day-1 spec-pin + escape firewall), kani (Rust #[kani::proof] + zf-guard), verus (Rust Verus + zf-guard), or lean4 (dual-kernel Lean 4 + zf-verify + .zfproof)."
+    required: false
+    default: "guard"
+  scan_sources:
+    description: "Comma-separated files, directories, or globs to scan with zf-guard for unapproved escapes."
+    required: false
+    default: "."
+  pin_files:
+    description: "Comma-separated spec/contract files to pin by SHA-256."
+    required: false
+    default: ""
+  expected_spec_pin:
+    description: "Optional expected 64-hex SHA-256 spec pin; fails closed on drift."
+    required: false
+    default: ""
+  allow_escapes:
+    description: "Optional comma-separated waived escape entries (recorded explicitly in receipt boundary_audit.waived_escapes)."
+    required: false
+    default: ""
+  kani_manifest:
+    description: "Path to Cargo.toml (or crate directory) for mode=kani."
+    required: false
+    default: "Cargo.toml"
+  kani_harnesses:
+    description: "Optional comma-separated #[kani::proof] harness names to run/record."
+    required: false
+    default: ""
+  verus_command:
+    description: "Command to invoke Verus for mode=verus (e.g. 'verus src/lib.rs')."
+    required: false
+    default: ""
+  lrat_cnf:
+    description: "Path to DIMACS CNF formula file for mode=lrat."
+    required: false
+    default: ""
+  lrat_proof:
+    description: "Path to ASCII LRAT UNSAT proof file for mode=lrat."
+    required: false
+    default: ""
+  lean_module:
+    description: "Lean 4 module name for mode=lean4."
+    required: false
+    default: "ZeroFloat.Demos.MlKemModArith"
+  lean_roots:
+    description: "Comma-separated Lean 4 root theorem declarations for mode=lean4."
+    required: false
+    default: ""
+  enable_str_lit:
+    description: "Enable --enable-str-lit in zf-verify --arena (default: true)."
+    required: false
+    default: "true"
+  receipt_path:
+    description: "Output path for the in-toto Statement v1 Quorum Receipt JSON."
+    required: false
+    default: "out/quorum_receipt.v1.intoto.json"
+  artifact_name:
+    description: "GitHub Actions artifact bundle name (empty to skip upload)."
+    required: false
+    default: "zerofloat-quorum-receipt"
+
+outputs:
+  quorum_verdict:
+    description: "Fail-closed verdict: ACCEPT, REJECT, or DECLINE."
+    value: ${{ steps.emit.outputs.quorum_verdict }}
+  receipt_path:
+    description: "Path to the emitted in-toto Statement v1 Quorum Receipt JSON."
+    value: ${{ inputs.receipt_path }}
+  spec_pin_sha256:
+    description: "SHA-256 digest of the pinned specification/contract surface."
+    value: ${{ steps.emit.outputs.spec_pin_sha256 }}
+  predicate_sha256:
+    description: "Canonical SHA-256 digest of the receipt predicate."
+    value: ${{ steps.emit.outputs.predicate_sha256 }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Run ZeroFloat Verification Gate (${{ inputs.mode }})
+      id: emit
+      shell: bash
+      env:
+        ZF_ACTION_PATH: ${{ github.action_path }}
+        ZF_MODE: ${{ inputs.mode }}
+        ZF_SCAN_SOURCES: ${{ inputs.scan_sources }}
+        ZF_PIN_FILES: ${{ inputs.pin_files }}
+        ZF_EXPECTED_SPEC_PIN: ${{ inputs.expected_spec_pin }}
+        ZF_ALLOW_ESCAPES: ${{ inputs.allow_escapes }}
+        ZF_KANI_MANIFEST: ${{ inputs.kani_manifest }}
+        ZF_KANI_HARNESSES: ${{ inputs.kani_harnesses }}
+        ZF_VERUS_CMD: ${{ inputs.verus_command }}
+        ZF_LRAT_CNF: ${{ inputs.lrat_cnf }}
+        ZF_LRAT_PROOF: ${{ inputs.lrat_proof }}
+        ZF_LEAN_MODULE: ${{ inputs.lean_module }}
+        ZF_LEAN_ROOTS: ${{ inputs.lean_roots }}
+        ZF_ENABLE_STR_LIT: ${{ inputs.enable_str_lit }}
+        ZF_RECEIPT_PATH: ${{ inputs.receipt_path }}
+      run: |
+        set -euo pipefail
+        mkdir -p "$(dirname "$ZF_RECEIPT_PATH")"
+        RECEIPT_TOOL="$ZF_ACTION_PATH/quorum/quorum_receipt_v1.py"
+        COMMIT_SHA="${GITHUB_SHA:-unknown}"
+
+        case "$ZF_MODE" in
+          guard)
+            python3 "$RECEIPT_TOOL" emit-guard \
+              --scan-sources "$ZF_SCAN_SOURCES" \
+              --pin-files "$ZF_PIN_FILES" \
+              --expected-spec-pin "$ZF_EXPECTED_SPEC_PIN" \
+              --allow-escapes "$ZF_ALLOW_ESCAPES" \
+              --commit-sha "$COMMIT_SHA" \
+              --out "$ZF_RECEIPT_PATH"
+            ;;
+
+          kani)
+            if ! command -v cargo-kani >/dev/null 2>&1; then
+              cargo install --locked kani-verifier
+              cargo kani setup
+            fi
+            KANI_VER="$(cargo kani --version | tr -d '\r\n')"
+            set +e
+            cargo kani --manifest-path "$ZF_KANI_MANIFEST" --output-format terse 2>&1 | tee /tmp/zf_kani.log
+            KANI_RC=${PIPESTATUS[0]}
+            set -e
+            python3 "$RECEIPT_TOOL" emit-kani \
+              --verifier-log /tmp/zf_kani.log \
+              --verifier-exit-code "$KANI_RC" \
+              --verifier-toolchain "$KANI_VER" \
+              --harnesses "$ZF_KANI_HARNESSES" \
+              --scan-sources "$ZF_SCAN_SOURCES" \
+              --pin-files "$ZF_PIN_FILES" \
+              --expected-spec-pin "$ZF_EXPECTED_SPEC_PIN" \
+              --allow-escapes "$ZF_ALLOW_ESCAPES" \
+              --commit-sha "$COMMIT_SHA" \
+              --out "$ZF_RECEIPT_PATH"
+            ;;
+
+          verus)
+            if [ -z "$ZF_VERUS_CMD" ]; then
+              echo "mode=verus requires verus_command input" >&2
+              exit 2
+            fi
+            if ! command -v verus >/dev/null 2>&1; then
+              VERUS_REL="0.2026.11.22.1ce6a59"
+              VERUS_URL="https://github.com/verus-lang/verus/releases/download/release/${VERUS_REL}/verus-${VERUS_REL}-x86-linux.zip"
+              curl -fsSL -o /tmp/verus.zip "$VERUS_URL"
+              rm -rf /tmp/verus-bin && unzip -q /tmp/verus.zip -d /tmp/verus-bin
+              VERUS_DIR="$(find /tmp/verus-bin -maxdepth 2 -name verus -type f -exec dirname {} \; | head -n 1)"
+              chmod +x "$VERUS_DIR/verus" "$VERUS_DIR/z3" 2>/dev/null || true
+              export PATH="$VERUS_DIR:$PATH"
+              VERUS_TC="$("$VERUS_DIR/verus" --version 2>&1 | sed -E 's/\x1b\[[0-9;]*m//g' | sed -n 's/.*rustup install \([0-9A-Za-z._-]*\).*/\1/p' | head -n 1 || true)"
+              if [ -n "$VERUS_TC" ]; then
+                rustup toolchain install "$VERUS_TC" --profile minimal
+              else
+                rustup toolchain install 1.100.0-x86_64-unknown-linux-gnu --profile minimal || true
+              fi
+            fi
+            VERUS_VER="$(verus --version 2>/dev/null | head -n 1 | tr -d '\r\n' || echo 'verus')"
+            set +e
+            bash -c "$ZF_VERUS_CMD" 2>&1 | tee /tmp/zf_verus.log
+            VERUS_RC=${PIPESTATUS[0]}
+            set -e
+            python3 "$RECEIPT_TOOL" emit-verus \
+              --verifier-log /tmp/zf_verus.log \
+              --verifier-exit-code "$VERUS_RC" \
+              --verifier-toolchain "$VERUS_VER" \
+              --scan-sources "$ZF_SCAN_SOURCES" \
+              --pin-files "$ZF_PIN_FILES" \
+              --expected-spec-pin "$ZF_EXPECTED_SPEC_PIN" \
+              --allow-escapes "$ZF_ALLOW_ESCAPES" \
+              --commit-sha "$COMMIT_SHA" \
+              --out "$ZF_RECEIPT_PATH"
+            ;;
+
+          lrat)
+            if [ -z "$ZF_LRAT_CNF" ] || [ -z "$ZF_LRAT_PROOF" ]; then
+              echo "mode=lrat requires lrat_cnf and lrat_proof inputs" >&2
+              exit 2
+            fi
+            rustup toolchain install 1.85.0 --profile minimal
+            (cd "$ZF_ACTION_PATH/crates" && cargo +1.85.0 build --release --manifest-path zf-verify/Cargo.toml)
+            ZF_BIN="$ZF_ACTION_PATH/crates/target/release/zf-verify"
+            set +e
+            "$ZF_BIN" verify-lrat "$ZF_LRAT_CNF" "$ZF_LRAT_PROOF" 2>&1 | tee /tmp/zf_lrat.log
+            LRAT_RC=${PIPESTATUS[0]}
+            set -e
+            python3 "$RECEIPT_TOOL" emit-lrat \
+              --verifier-log /tmp/zf_lrat.log \
+              --verifier-exit-code "$LRAT_RC" \
+              --verifier-toolchain "zf-verify-lrat 1.0.0 (#![forbid(unsafe_code)], 0-crate RUP/RAT)" \
+              --harnesses "$(basename "$ZF_LRAT_CNF")" \
+              --scan-sources "$ZF_SCAN_SOURCES" \
+              --pin-files "${ZF_PIN_FILES:-$ZF_LRAT_CNF,$ZF_LRAT_PROOF}" \
+              --expected-spec-pin "$ZF_EXPECTED_SPEC_PIN" \
+              --allow-escapes "$ZF_ALLOW_ESCAPES" \
+              --commit-sha "$COMMIT_SHA" \
+              --out "$ZF_RECEIPT_PATH"
+            ;;
+
+          lean4)
+            rustup toolchain install 1.85.0 --profile minimal
+            (cd "$ZF_ACTION_PATH/crates" && cargo +1.85.0 build --release -p zf-verify )
+            RUST_TC="$(rustup run 1.85.0 rustc --version | tr -d '\r\n')"
+            if ! command -v lake >/dev/null 2>&1; then
+              curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh -s -- -y --default-toolchain none
+              export PATH="$HOME/.elan/bin:$PATH"
+            fi
+            lake build "$ZF_LEAN_MODULE" silicon-export
+            python3 - <<'PY'
+        import os
+        mod = os.environ["ZF_LEAN_MODULE"]
+        roots = [r.strip() for r in os.environ["ZF_LEAN_ROOTS"].split(",") if r.strip()]
+        with open("/tmp/zf_axiom_audit.lean", "w", encoding="utf-8") as f:
+            f.write("\n".join([f"import {mod}", ""] + [f"#print axioms {r}" for r in roots]) + "\n")
+        with open("/tmp/zf_spec_pin.lean", "w", encoding="utf-8") as f:
+            f.write("\n".join([f"import {mod}", ""] + [f"#check @{r}" for r in roots]) + "\n")
+        PY
+            lake env lean /tmp/zf_axiom_audit.lean | tee /tmp/zf_lean_axioms.log
+            lake env lean /tmp/zf_spec_pin.lean | tee /tmp/zf_lean_spec_pin.log
+            OUT_DIR="$(dirname "$ZF_RECEIPT_PATH")"
+            lake env ./.lake/build/bin/silicon-export "$ZF_LEAN_MODULE" "$ZF_LEAN_ROOTS" "$OUT_DIR/target.ndjson"
+            "$ZF_ACTION_PATH/crates/target/release/zf-verify" compress "$OUT_DIR/target.ndjson" \
+              --roots "$ZF_LEAN_ROOTS" \
+              --out-bin "$OUT_DIR/target.zfproof" \
+              --json-out "$OUT_DIR/compress_stats.json"
+            STR_FLAG=""
+            if [ "$ZF_ENABLE_STR_LIT" != "false" ]; then
+              STR_FLAG="--enable-str-lit"
+            fi
+            LEAN_TC="$(tr -d '\r\n' < lean-toolchain)"
+            python3 "$RECEIPT_TOOL" emit-lean4 \
+              --module "$ZF_LEAN_MODULE" \
+              --roots "$ZF_LEAN_ROOTS" \
+              --ndjson "$OUT_DIR/target.ndjson" \
+              --zfproof "$OUT_DIR/target.zfproof" \
+              --zf-verify "$ZF_ACTION_PATH/crates/target/release/zf-verify" \
+              --lean-axiom-log /tmp/zf_lean_axioms.log \
+              --spec-pin-log /tmp/zf_lean_spec_pin.log \
+              --scan-sources "$ZF_SCAN_SOURCES" \
+              --pin-files "$ZF_PIN_FILES" \
+              --expected-spec-pin "$ZF_EXPECTED_SPEC_PIN" \
+              --allow-escapes "$ZF_ALLOW_ESCAPES" \
+              --lean-exit-code 0 \
+              --commit-sha "$COMMIT_SHA" \
+              --lean-toolchain "$LEAN_TC" \
+              --rust-toolchain "$RUST_TC" \
+              $STR_FLAG \
+              --out "$ZF_RECEIPT_PATH"
+            ;;
+
+          *)
+            echo "Unsupported ZeroFloat mode: $ZF_MODE" >&2
+            exit 2
+            ;;
+        esac
+
+        python3 "$RECEIPT_TOOL" verify "$ZF_RECEIPT_PATH"
+
+        python3 - <<'PY' >> "$GITHUB_OUTPUT"
+        import json, os
+        stmt = json.load(open(os.environ["ZF_RECEIPT_PATH"], encoding="utf-8"))
+        p = stmt["predicate"]
+        print(f"quorum_verdict={p['quorum_verdict']}")
+        print(f"spec_pin_sha256={p['boundary_audit']['spec_pin_sha256']}")
+        print(f"predicate_sha256={p['predicate_sha256']}")
+        PY
+
+    - name: Upload ZeroFloat Quorum Receipt Artifact
+      if: always() && inputs.artifact_name != ''
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ inputs.artifact_name }}
+        path: ${{ inputs.receipt_path }}
+        retention-days: 90

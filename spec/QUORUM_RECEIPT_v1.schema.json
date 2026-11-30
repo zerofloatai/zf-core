@@ -1,0 +1,265 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://zerofloat.ai/attestation/quorum-receipt/v1/schema.json",
+  "title": "ZeroFloat Unified Quorum Receipt (in-toto Statement v1)",
+  "description": "DSSE / SLSA Build L3 / GitHub Artifact Attestation compatible in-toto Statement v1 envelope for independent dual-kernel formal verification quorum receipts across Lean 4 (Phase 1) and SMT Alethe (Phase 2).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["_type", "subject", "predicateType", "predicate"],
+  "properties": {
+    "_type": {
+      "const": "https://in-toto.io/Statement/v1"
+    },
+    "subject": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "digest"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "digest": {
+            "type": "object",
+            "required": ["sha256"],
+            "additionalProperties": {
+              "type": "string",
+              "pattern": "^[0-9a-f]+$"
+            },
+            "properties": {
+              "sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              }
+            }
+          }
+        }
+      }
+    },
+    "predicateType": {
+      "const": "https://zerofloat.ai/attestation/quorum-receipt/v1"
+    },
+    "predicate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "backend",
+        "commit_sha",
+        "target_root",
+        "toolchain",
+        "quorum_verdict",
+        "dual_kernel_verdicts",
+        "ndjson_sha256",
+        "zfproof_sha256",
+        "raw_bytes",
+        "zfproof_bytes",
+        "compression_ratio",
+        "allowed_axioms",
+        "banned_axiom_audit",
+        "boundary_audit",
+        "generated_at_utc",
+        "predicate_sha256"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": "1.0.0"
+        },
+        "backend": {
+          "type": "string",
+          "enum": ["lean4", "smt-alethe", "sat-lrat", "rust-kani", "rust-verus", "zf-guard"]
+        },
+        "commit_sha": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{7,40}$|^unknown$"
+        },
+        "target_root": {
+          "type": "string",
+          "minLength": 1
+        },
+        "target_roots": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "toolchain": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "required": ["primary", "independent"],
+          "properties": {
+            "primary": { "type": "string" },
+            "independent": { "type": "string" },
+            "exporter": { "type": "string" }
+          }
+        },
+        "quorum_verdict": {
+          "type": "string",
+          "enum": ["ACCEPT", "REJECT", "DECLINE"]
+        },
+        "dual_kernel_verdicts": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["primary", "independent"],
+          "properties": {
+            "primary": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["checker", "exit_code", "status"],
+              "properties": {
+                "checker": { "type": "string" },
+                "exit_code": { "type": "integer", "enum": [0, 1, 2] },
+                "status": { "type": "string", "enum": ["ACCEPT", "REJECT", "DECLINE"] }
+              }
+            },
+            "independent": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["checker", "exit_code", "status"],
+              "properties": {
+                "checker": { "type": "string" },
+                "exit_code": { "type": "integer", "enum": [0, 1, 2] },
+                "status": { "type": "string", "enum": ["ACCEPT", "REJECT", "DECLINE"] },
+                "zfproof_recheck_exit_code": { "type": "integer", "enum": [0, 1, 2] },
+                "zfproof_recheck_status": { "type": "string", "enum": ["ACCEPT", "REJECT", "DECLINE"] },
+                "core_merkle_root": { "type": "string", "pattern": "^([0-9a-f]{64})?$" },
+                "decl_digest": { "type": "string", "pattern": "^([0-9a-f]{64})?$" }
+              }
+            },
+            "additional_checkers": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["checker", "exit_code", "status"],
+                "properties": {
+                  "checker": { "type": "string" },
+                  "exit_code": { "type": "integer", "enum": [0, 1, 2] },
+                  "status": { "type": "string", "enum": ["ACCEPT", "REJECT", "DECLINE"] }
+                }
+              }
+            }
+          }
+        },
+        "ndjson_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "description": "SHA-256 hex digest of the canonical input proof artifact (lean4export NDJSON for lean4 backend, or Alethe proof certificate for smt-alethe backend)."
+        },
+        "zfproof_sha256": {
+          "type": "string",
+          "pattern": "^([0-9a-f]{64})?$",
+          "description": "SHA-256 hex digest of the canonical compressed .zfproof binary archive (Apache-2.0 open wire spec; empty string if not applicable)."
+        },
+        "raw_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "zfproof_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "compression_ratio": {
+          "type": "number",
+          "minimum": 0
+        },
+        "allowed_axioms": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "banned_axiom_audit": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "passed",
+            "observed_axioms",
+            "banned_patterns",
+            "banned_axioms_found",
+            "unknown_axioms_found"
+          ],
+          "properties": {
+            "passed": { "type": "boolean" },
+            "observed_axioms": {
+              "type": "array",
+              "items": { "type": "string" }
+            },
+            "banned_patterns": {
+              "type": "array",
+              "items": { "type": "string" }
+            },
+            "banned_axioms_found": {
+              "type": "array",
+              "items": { "type": "string" }
+            },
+            "unknown_axioms_found": {
+              "type": "array",
+              "items": { "type": "string" }
+            }
+          }
+        },
+        "boundary_audit": {
+          "type": "object",
+          "description": "zf-guard full-boundary spec-pinning and Rust/Lean escape firewall audit.",
+          "additionalProperties": false,
+          "required": [
+            "passed",
+            "spec_pin_sha256",
+            "pinned_roots_count",
+            "escape_scan_passed",
+            "escape_findings",
+            "scope_note"
+          ],
+          "properties": {
+            "passed": { "type": "boolean" },
+            "spec_pin_sha256": { "type": "string", "pattern": "^([0-9a-f]{64})?$" },
+            "pinned_roots_count": { "type": "integer", "minimum": 0 },
+            "escape_scan_passed": { "type": "boolean" },
+            "escape_findings": {
+              "type": "array",
+              "items": { "type": "string" }
+            },
+            "waived_escapes": {
+              "type": "array",
+              "items": { "type": "string" }
+            },
+            "expected_spec_pin_sha256": {
+              "type": "string",
+              "pattern": "^([0-9a-f]{64})?$"
+            },
+            "spec_pin_matched": {
+              "type": "boolean"
+            },
+            "scope_note": { "type": "string" }
+          }
+        },
+        "conformance": {
+          "type": "object",
+          "description": "Optional standards conformance summary (e.g., NIST ACVP / KAT vector suite results for PQC targets).",
+          "additionalProperties": false,
+          "required": ["suite", "passed", "vectors_checked"],
+          "properties": {
+            "suite": { "type": "string" },
+            "standard": { "type": "string" },
+            "passed": { "type": "boolean" },
+            "vectors_checked": { "type": "integer", "minimum": 0 },
+            "vectors_digest_sha256": { "type": "string", "pattern": "^([0-9a-f]{64})?$" }
+          }
+        },
+        "generated_at_utc": {
+          "type": "string",
+          "minLength": 1
+        },
+        "predicate_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    }
+  }
+}

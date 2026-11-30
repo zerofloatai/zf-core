@@ -1,0 +1,9 @@
+[package]
+name = "zf-inductive"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+zf-format = { path = "../zf-format", default-features = false }
